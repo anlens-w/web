@@ -1,0 +1,861 @@
+<!doctype html>
+<!--
+  ============================================================================
+  心跳 · 小汐 —— 单文件网页版
+  ----------------------------------------------------------------------------
+  这个文件从上到下就是浏览器看到的顺序：
+
+    1. <style>   样式：背景照片怎么糊、怎么压暗、署名和提示放哪
+    2. <body>    结构：背景图 + 压暗层 + 画布 + 两行字
+    3. <script>  逻辑：算心形的点、预生成动画帧、逐帧画出来
+    4. 最后几行  启动：算尺寸 → 建点 → 开跑
+
+  【想改什么，去这里改】
+
+    · 心跳快慢            → <script> 里 FRAME_MS（现在是 150 毫秒一帧）
+    · 颜色从粉到红            → <script> 里 PINK_STOPS / RED_STOPS
+    · 变色快慢              → TRANSITION_MS（走一趟）/ HOLD_MS（到站停多久）
+    · 点一下变多快           → CLICK_MS
+    · 心跳快慢（声音）       → HEART_BPM
+    · 弹窗里的话            → MESSAGES 数组
+    · 换背景照片          → 直接替换同目录 assets/bg.jpg，不用改代码
+    · 背景糊不糊、亮不亮   → <style> 里 .bg img 的 filter
+    · 背景压多暗          → <style> 里 .veil 的两个渐变（rgba 最后一位）
+    · 心整体大小          → <script> 里 resize() 最后那个 0.76
+    · 左上角的字          → <body> 里 <header class="brand">
+    · 底部提示            → <body> 里 <p class="hint">
+    · 鼠标跟手幅度        → <script> 里 PARALLAX（0 就是完全关掉）
+    · 电脑太卡            → 把 BASE_POINTS 调小（1600 → 900），或 FRAME_MS 调大
+
+  注意：这个文件依赖同目录的 assets 文件夹
+        （bg.jpg 是背景，xiaoxi.png 是它加载失败时的兜底）。
+        搬走时整个 WG 文件夹一起搬，单拷 html 会看不到照片。
+  ============================================================================
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>心跳</title>
+
+<style>
+  /* ==========================================================================
+     ① 基础：铺满一屏、不出滚动条、定字体
+     ========================================================================== */
+  :root {
+    --ink: #eef1f7;   /* 主文字颜色（左上角「小汐」） */
+    --dim: #9aa2b4;   /* 次要文字颜色（下面那行「2026 · 冬」） */
+  }
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #0a0c12;      /* 照片没加载出来时的底色 */
+    color: var(--ink);
+    overflow: hidden;         /* 不许出现滚动条 */
+    font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+  }
+
+  /* ==========================================================================
+     ② 背景照片
+        inset: -60px 是把图往四周多撑出去一圈。模糊之后边缘会变淡，
+        不撑出去的话四边会看到一条「白缝」。
+     ========================================================================== */
+  .bg { position: fixed; inset: -60px; z-index: 0; }
+
+  .bg img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;        /* 按比例铺满，不变形，多出来的裁掉 */
+
+    /* ↓↓↓ 背景「糊不糊、亮不亮」全在这一行 ↓↓↓
+         blur(10px)   模糊半径：改小更清楚（4px），改大更朦胧（24px）
+         brightness  亮度：0.78 = 七八成，太亮会抢心的注意力
+         saturate    饱和度：略降一点更像夜色
+         contrast    对比度：轻微提一点，别糊成一片灰 */
+    filter: blur(10px) saturate(.95) brightness(.78) contrast(1.02);
+
+    transform: scale(1.04);   /* 配合上面的负 inset 再放大一点点 */
+  }
+
+  /* ==========================================================================
+     ③ 压暗层（veil = 面纱）
+        两个渐变叠着用：
+          · 前一个是椭圆暗角：中间透、四周黑，把视线收到心上
+          · 后一个是上下渐变：顶和底更暗，字和心尖都清楚
+        想让照片更明显 → 把这些 rgba 的最后一个数字（透明度）改小。
+        比如 .84 改成 .6，四周就不会那么黑。
+     ========================================================================== */
+  .veil {
+    position: fixed;
+    inset: 0;
+    z-index: 1;               /* 在照片之上、画布之下 */
+    pointer-events: none;     /* 不挡鼠标 */
+    background:
+      radial-gradient(ellipse at 50% 46%,
+        rgba(6, 8, 12, .20) 18%,
+        rgba(6, 8, 12, .46) 62%,
+        rgba(6, 8, 12, .84) 100%),
+      linear-gradient(180deg,
+        rgba(8, 10, 16, .62) 0%,
+        rgba(8, 10, 16, .26) 42%,
+        rgba(8, 10, 16, .76) 100%);
+  }
+
+  /* ==========================================================================
+     ④ 画布
+        层级顺序记住：照片 0 → 压暗 1 → 画布 2 → 文字 3。
+        画布是透明的（script 里 getContext('2d') 没传 alpha:false），
+        而且每帧用 clearRect 擦干净，所以照片能从底下透上来。
+     ========================================================================== */
+  canvas {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* ==========================================================================
+     ⑤ 左上角署名
+        clamp(最小, 随窗口变, 最大)：手机上自动缩小，大屏上不会太大。
+     ========================================================================== */
+  .brand {
+    position: fixed;
+    left: clamp(18px, 3.4vw, 46px);
+    top: clamp(16px, 3vw, 40px);
+    z-index: 3;
+    pointer-events: none;
+    line-height: 1.5;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, .6);   /* 照片偏亮时字也压得住 */
+  }
+  .brand b {
+    font-size: clamp(20px, 2.1vw, 30px);
+    font-weight: 600;
+    letter-spacing: .22em;      /* 字间距：中文拉开一点更稳 */
+  }
+  .brand small {
+    display: block;
+    margin-top: 6px;
+    font-size: clamp(11px, .95vw, 13px);
+    color: var(--dim);
+    letter-spacing: .32em;
+  }
+
+  /* ==========================================================================
+     ⑥ 底部提示：点一下换配色，点过之后淡出
+     ========================================================================== */
+  .hint {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: clamp(12px, 2.2vw, 26px);
+    z-index: 3;
+    font-size: clamp(10px, .85vw, 12px);
+    color: #7c8498;
+    letter-spacing: .2em;
+    pointer-events: none;
+    user-select: none;
+    transition: opacity 1s;
+  }
+  .hint.fade { opacity: 0; }
+
+  /* 弹窗：朋友会说的话（位置是随机的，见 placeMessage） */
+  .msg {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) scale(.94);
+    z-index: 5;
+    width: min(84vw, 380px);
+    padding: 24px 24px 24px;
+    border-radius: 18px;
+    background: linear-gradient(160deg, rgba(44, 34, 44, .84), rgba(16, 16, 24, .9));
+    border: 1px solid rgba(255, 188, 202, .18);
+    backdrop-filter: blur(14px) saturate(1.15);
+    -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    box-shadow:
+      0 24px 70px rgba(0, 0, 0, .58),
+      0 0 0 1px rgba(255, 255, 255, .035) inset,
+      0 0 46px rgba(226, 62, 92, .16);
+    color: #f6f2f4;
+    font-size: clamp(15px, 1.3vw, 17px);
+    line-height: 1.85;
+    letter-spacing: .03em;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .5s cubic-bezier(.2, .7, .3, 1),
+                transform .5s cubic-bezier(.2, .7, .3, 1);
+  }
+
+  .msg.show {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+
+  /* 左上角那个引号，让卡片像一句被人说出的话 */
+  .msg::before {
+    content: '\201C';
+    position: absolute;
+    left: 12px;
+    top: 0;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-size: 52px;
+    line-height: 1;
+    color: rgba(255, 148, 170, .32);
+    pointer-events: none;
+  }
+
+  .msg .from {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 0 11px 26px;
+    font-size: 11px;
+    letter-spacing: .22em;
+    color: #b98f9b;
+  }
+
+  .msg .from i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: linear-gradient(#ffa0b4, #d8324f);
+    box-shadow: 0 0 9px rgba(255, 90, 120, .85);
+  }
+
+  .msg p { margin: 0 0 0 2px; }
+
+  /* ==========================================================================
+     ⑦ 窄屏（手机）：字距收紧，免得一行放不下
+     ========================================================================== */
+  @media (max-width: 560px) {
+    .brand small { letter-spacing: .2em; }
+    .hint { letter-spacing: .1em; }
+  }
+</style>
+</head>
+
+<body>
+
+<!-- 背景照片。
+     src 指向 assets/bg.jpg；onerror 是兜底：
+     如果 bg.jpg 被删了，就退回用 assets/xiaoxi.png。 -->
+<div class="bg"><img src="bg.jpg" alt="" onerror="this.src='xiaoxi.png'"></div>
+
+<!-- 压暗层，纯装饰，不接鼠标 -->
+<div class="veil"></div>
+
+<!-- 心和散点都画在这块画布上 -->
+<canvas id="stage"></canvas>
+
+<!-- 左上角：改这里换名字和年份 -->
+<header class="brand">
+  <small>2026 · 冬。现在，你还好吗。</small>
+</header>
+
+<!-- 底部提示文字 -->
+<p class="hint" id="hint">点一下：心跳开始，还带一句</p>
+
+<div class="msg" id="msg">
+  <div class="from"><i></i></div>
+  <p id="msgText"></p>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ==========================================================================
+     ① 参数区 —— 平时只动这里就够了
+     ========================================================================== */
+
+  // 每帧间隔（毫秒）。150 = 一秒约 6.7 帧。
+  // 想跳得急：改 100；想慢：改 220。别小于 60，会晃得难受。
+  const FRAME_MS = 150;
+
+  // 预生成多少帧再循环。
+  // 为什么要预生成：每帧的抖动是随机的，现算的话点会乱蹦，看着像噪点；
+  // 先算好 N 帧按顺序播，动作才连贯。调大更顺，但启动稍慢（24 帧约 0.4 秒）。
+  const GENERATE_FRAME = 24;
+
+  // 轮廓点数量（800x600 下的基准值，屏幕越大自动越密，见 buildPoints）。
+  // 调大：心更实、更吃 CPU；调小：更稀疏、更省。
+  const BASE_POINTS = 1600;
+
+  // 渐变色阶数。48 段肉眼看不出断层，一般不用改。
+  const COLOR_STEPS = 48;
+
+  // 鼠标视差：鼠标偏离屏幕中心时，整颗心最多平移多少像素。
+  // 改成 0 就完全不跟随鼠标。
+  const PARALLAX = 14;
+
+  // ------------------------------------------------------------------
+  // 颜色：整颗心在「粉红」和「深红」之间来回走，不是定死一条渐变
+  // ------------------------------------------------------------------
+  // 两个端点用「同一组位置」（0.00 / 0.42 / 0.70 / 0.88 / 1.00），
+  // 这样两组颜色能一一对应地插值：mix=0 全是粉，mix=1 全是深红。
+  // 位置 0.00 = 心最外圈，1.00 = 最靠中心。
+
+  // 端点 A：整颗心偏粉（外圈也还是粉的，只是稍深一点）
+  const PINK_STOPS = [
+    [0.00, [255, 128, 160]],
+    [0.42, [255, 160, 186]],
+    [0.70, [255, 190, 210]],
+    [0.88, [255, 214, 228]],
+    [1.00, [255, 240, 246]],
+  ];
+
+  // 端点 B：整颗心压成深红（越靠中心留一点暖光，不然会很闷）
+  const RED_STOPS = [
+    [0.00, [124, 10, 26]],
+    [0.42, [176, 22, 44]],
+    [0.70, [226, 62, 92]],
+    [0.88, [255, 128, 158]],
+    [1.00, [255, 196, 208]],
+  ];
+
+  // 从一头走到另一头要多久（毫秒）。9000 = 九秒，慢慢渗过去。
+  const TRANSITION_MS = 9000;
+
+  // 走到头先停多久再往回走（毫秒）。2500 = 停两秒半。
+  const HOLD_MS = 2500;
+
+  // 点一下之后，改用多久冲到另一头（毫秒）。比自动快，才有「按了就见效」。
+  const CLICK_MS = 1500;
+
+  // 想只要「粉→红」一遍不回头？把下面 autoFlip 那段的递归去掉即可（注释里有标）。
+
+  /* ==========================================================================
+     ② 画布与全局状态
+     ========================================================================== */
+
+  const canvas = document.getElementById('stage');
+  // 注意这里没写 { alpha: false }：保留透明通道，背景照片才能透上来。
+  const ctx = canvas.getContext('2d');
+  const hint = document.getElementById('hint');
+
+  let W = 0;            // 可视区宽（CSS 像素）
+  let H = 0;            // 可视区高
+  let CX = 0;           // 心形中心 X = W / 2
+  let CY = 0;           // 心形中心 Y = H / 2
+  let SCALE = 20;       // 心形放大倍数，由 resize() 按屏幕算出来
+  let DPR = 1;          // 设备像素比（高分屏）
+
+  let points = [];        // 轮廓点
+  let edgePoints = [];    // 边缘扩散点（让轮廓毛一点）
+  let centerPoints = [];  // 内部扩散点（让心是实心的）
+
+  let frames = [];      // 预生成的帧，每帧 = 一组按颜色分好的点
+  let frameIndex = 0;   // 播到第几帧
+  let lastTick = 0;     // 上一帧的时间戳，用来控制节奏
+
+  // 当前颜色进度：0 = 纯粉红，1 = 纯深红，中间是过渡态。
+  let mix = 0;
+  let mixFrom = 0;      // 这一趟从哪开始
+  let mixTo = 0;        // 这一趟走到哪
+  let mixStart = 0;     // 这一趟的起始时间（performance.now）
+  let mixDur = 1;       // 这一趟走多久
+  let holdTimer = 0;    // 到站后等一会儿再回头的定时器
+  let lastColorPaint = 0; // 上次因为「颜色变了」而重画的时间，用来限流
+  let RAMP_CSS = [];    // 当前颜色展开成的 48 个 "rgb(...)" 字符串
+  let lastRampMix = -1; // 上次重建色带时的 mix 值，避免每帧都重算
+
+  // 视差：x/y 是当前值，tx/ty 是目标值，每帧朝目标靠近一点才有「缓」的感觉
+  const ease = { x: 0, y: 0, tx: 0, ty: 0 };
+
+  // 系统开了「减少动态效果」就不做视差（无障碍设置）
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ==========================================================================
+     ③ 配色：把 [位置, RGB] 的停点插值成一条 48 级色带
+     ========================================================================== */
+
+  const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+
+  function buildRamp(stops) {
+    const ramp = [];
+    for (let i = 0; i < COLOR_STEPS; i++) {
+      const pos = i / (COLOR_STEPS - 1);      // 这一级在 0~1 上的位置
+      let rgb = stops[stops.length - 1][1];   // 兜底：先用最后一个颜色
+      for (let k = 0; k < stops.length - 1; k++) {
+        const [p0, c0] = stops[k];
+        const [p1, c1] = stops[k + 1];
+        if (pos >= p0 && pos <= p1) {         // 落在这一段就线性插值
+          const t = p1 === p0 ? 0 : (pos - p0) / (p1 - p0);
+          rgb = c0.map((v, j) => v + (c1[j] - v) * t);
+          break;
+        }
+      }
+      ramp.push(`rgb(${clamp255(rgb[0])},${clamp255(rgb[1])},${clamp255(rgb[2])})`);
+    }
+    return ramp;
+  }
+
+  // 两组端点按 mix 混合：0 全粉、1 全红、中间过渡。
+  function lerpStops(a, b, t) {
+    return a.map((stop, i) => {
+      const ca = stop[1], cb = b[i][1];
+      return [stop[0], ca.map((v, j) => v + (cb[j] - v) * t)];
+    });
+  }
+
+  // 按当前 mix 重建 48 级色带。
+  // mix 没怎么变就跳过，省得每帧重算（阈值 0.004 肉眼看不出来）。
+  function refreshRamp() {
+    if (Math.abs(mix - lastRampMix) < 0.004) return;
+    lastRampMix = mix;
+    RAMP_CSS = buildRamp(lerpStops(PINK_STOPS, RED_STOPS, mix));
+  }
+
+  // 开一趟：从当前颜色走到 target，用 ms 毫秒，走完停 HOLD_MS 再自动往回。
+  // autoFlip = false 时只走这一趟，不回头。
+  function startLeg(target, ms, autoFlip = true) {
+    mixFrom = mix;
+    mixTo = target;
+    mixStart = performance.now();
+    mixDur = Math.max(1, ms);
+    clearTimeout(holdTimer);
+    if (!autoFlip) return;
+    // ↓ 想去掉「自动来回」，把下面这三行删掉或把 autoFlip 传 false 即可
+    holdTimer = setTimeout(() => {
+      startLeg(mixTo > 0.5 ? 0 : 1, TRANSITION_MS);
+    }, ms + HOLD_MS);
+  }
+
+  /* ==========================================================================
+     ④ 心形数学 —— 一般不用动
+        就是教科书上的心形线：
+          x = 16 · sin³t
+          y = -(13·cos t - 5·cos 2t - 2·cos 3t - cos 4t)
+        前面的负号是把「数学上朝上」翻成「屏幕上朝下」。
+     ========================================================================== */
+
+  // 先量一次曲线自己的包围盒（最宽、最高各多少），
+  // 后面按它算缩放 —— 这样任何窗口比例下心尖都不会被切掉。
+  const HEART_EXTENT = (() => {
+    let mx = 0, my = 0;
+    for (let i = 0; i < 720; i++) {           // 均匀取 720 个点足够了
+      const t = (i / 720) * Math.PI * 2;
+      const x = 16 * Math.sin(t) ** 3;
+      const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+      mx = Math.max(mx, Math.abs(x));
+      my = Math.max(my, Math.abs(y));
+    }
+    return [mx, my];
+  })();
+
+  // 单位坐标下心形最远的半径，颜色分档要用它做分母。
+  const HEART_UNIT_R = Math.hypot(HEART_EXTENT[0], HEART_EXTENT[1]);
+
+  // 给定参数 t（0~2π），返回画布坐标。
+  // shrink 是缩放倍数，默认用全局 SCALE；光晕那段会传个略大的值。
+  function heartFunction(t, shrink = SCALE) {
+    const x = 16 * Math.sin(t) ** 3;
+    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t)
+             - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+    return [x * shrink + CX, y * shrink + CY];
+  }
+
+  // 把一个点往心内部「撒」：以中心为原点做指数分布收缩。
+  // beta 越大，撒得越靠中心。
+  function scatterInside(x, y, beta = 0.15) {
+    const rx = -beta * Math.log(Math.max(Math.random(), 1e-9));
+    const ry = -beta * Math.log(Math.max(Math.random(), 1e-9));
+    return [x - rx * (x - CX), y - ry * (y - CY)];
+  }
+
+  // 按到中心的距离推挤一次，用来把光晕推到轮廓外面。
+  function shrinkPoint(x, y, ratio) {
+    const d = (x - CX) ** 2 + (y - CY) ** 2;
+    const force = -1 / (Math.pow(d, 0.6) + 1e-9);   // +1e-9 防止除以 0
+    return [x - ratio * force * (x - CX), y - ratio * force * (y - CY)];
+  }
+
+  // 心跳节律：给帧号一个周期波形，值越大收缩越明显。
+  // 想要「咚—咚———」那种双峰心跳，只需要换掉这个函数的形状，别的代码不用动。
+  const curve = (p) => (2 * (2 * Math.sin(4 * p))) / (2 * Math.PI);
+
+  // 算某一帧里某个点的位置：离中心越远被推得越狠，看起来像心脏一缩一胀。
+  function calcPosition(x, y, ratio) {
+    const d = (x - CX) ** 2 + (y - CY) ** 2;
+    const force = 1 / (Math.pow(d, 0.52) + 1e-9);
+    const dx = ratio * force * (x - CX) + (Math.random() * 3 - 1.5);   // 尾巴上是随机抖动
+    const dy = ratio * force * (y - CY) + (Math.random() * 3 - 1.5);
+    return [x - dx, y - dy];
+  }
+
+  /* ==========================================================================
+     ⑤ 建点：先在心上取点，再往边缘和内部各撒一层
+     ========================================================================== */
+
+  function buildPoints() {
+    // 点数量随屏幕面积缩放，大屏才不会显得稀
+    const count = Math.max(600, Math.round(BASE_POINTS * Math.min(W / 800, H / 600) ** 2));
+
+    const seen = new Set();     // 去重：同一位置不放两个点
+    points = [];
+    for (let i = 0; i < count; i++) {
+      const [x, y] = heartFunction(Math.random() * Math.PI * 2);
+      const key = `${x.toFixed(2)},${y.toFixed(2)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      points.push([x, y]);
+    }
+
+    // 边缘扩散：每个轮廓点再散 3 个，轮廓就不「硬」
+    edgePoints = [];
+    for (const [x, y] of points) {
+      for (let k = 0; k < 3; k++) edgePoints.push(scatterInside(x, y, 0.05));
+    }
+
+    // 内部扩散：从轮廓里随机挑点往里面撒（数量是 2 倍），心才是实心的
+    centerPoints = [];
+    for (let i = 0; i < points.length * 2; i++) {
+      const [x, y] = points[(Math.random() * points.length) | 0];
+      centerPoints.push(scatterInside(x, y, 0.17));
+    }
+  }
+
+  // 按「离中心多远」把点映射到 0~47 的颜色序号。
+  // 分母必须是「心自己的半径」，不能用「屏幕角距」：
+  // 心只占屏幕的一半，用屏幕角距的话 r 最多到 0.5，
+  // 色带只用到中间一半，外圈永远到不了最深的那个颜色。
+  // HEART_UNIT_R 是单位坐标下的最大半径（见 ④ 的 HEART_EXTENT）。
+  function colorIndex(x, y) {
+    const r = Math.hypot(x - CX, y - CY) / (SCALE * HEART_UNIT_R);
+    return Math.round((1 - Math.min(Math.max(r, 0), 1)) * (COLOR_STEPS - 1));
+  }
+
+  /* ==========================================================================
+     ⑥ 预生成一帧
+        为什么要「按颜色分桶」：每画一个点就改一次 fillStyle 很慢；
+        先按颜色分好组，画的时候每组只设一次颜色，快很多。
+     ========================================================================== */
+
+  function buildFrame(frame) {
+    const ratio = 10 * curve((frame / 10) * Math.PI);                 // 这一帧的收缩量
+    const haloRadius = 4 + 6 * (1 + curve((frame / 10) * Math.PI));   // 光晕半径
+    const haloNumber = Math.round(1400 + 2000 * Math.abs(curve((frame / 10) * Math.PI) ** 2));
+
+    const buckets = Array.from({ length: COLOR_STEPS }, () => []);
+
+    // ---- 外圈光晕：在心形外面再描一圈，撒得更开 ----
+    const seen = new Set();
+    for (let i = 0; i < haloNumber; i++) {
+      let [x, y] = heartFunction(Math.random() * Math.PI * 2, SCALE * (11.6 / 16));  // 略大一圈
+      [x, y] = shrinkPoint(x, y, haloRadius);
+      const key = `${Math.round(x)},${Math.round(y)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      x += Math.random() * 28 - 14;    // ±14 像素散射
+      y += Math.random() * 28 - 14;
+      buckets[colorIndex(x, y)].push([x, y, Math.random() < 0.66 ? 1.5 : 1]);
+    }
+
+    // ---- 轮廓 + 两层扩散 ----
+    for (const group of [points, edgePoints, centerPoints]) {
+      for (const [px, py] of group) {
+        const [x, y] = calcPosition(px, py, ratio);
+        buckets[colorIndex(x, y)].push([x, y, 1 + Math.random() * 1.2]);   // 点边长 1~2.2
+      }
+    }
+    return buckets;
+  }
+
+  function buildAll() {
+    buildPoints();
+    frames = [];
+    for (let i = 0; i < GENERATE_FRAME; i++) frames.push(buildFrame(i));
+  }
+
+  /* ==========================================================================
+     ⑦ 尺寸：窗口一变就重算（防抖 180ms，拖窗口时不会算个不停）
+     ========================================================================== */
+
+  function resize() {
+    // 高分屏按 2 倍画就够清楚，再高只是费性能
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+
+    canvas.width = Math.round(W * DPR);      // 画布真实像素尺寸
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);  // 之后所有坐标都按 CSS 像素写
+
+    CX = W / 2;
+    CY = H / 2;
+
+    // 心形占屏幕短边的比例：想更大就把 0.76 调大（比如 0.9），
+    // 但别超过 1，否则光晕会顶到边。
+    const [hx, hy] = HEART_EXTENT;
+    SCALE = Math.min((W / 2 - 36) / hx, (H / 2 - 36) / hy) * 0.76;
+
+    buildAll();
+    paint(frameIndex % GENERATE_FRAME);
+  }
+
+  /* ==========================================================================
+     ⑧ 画一帧
+     ========================================================================== */
+
+  function paint(index) {
+    // 先把当前颜色（mix 决定的）算成色带，再画
+    refreshRamp();
+
+    // 透明清屏（不是 fillRect 刷底色），下面的照片才能露出来
+    ctx.clearRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.translate(ease.x, ease.y);      // 视差位移
+
+    // 点压在照片上会发闷，加一点白光让它们立起来。
+    // 嫌亮就把 .16 改小，或者把这两行删掉。
+    ctx.shadowColor = 'rgba(255,255,255,.16)';
+    ctx.shadowBlur = 6;
+
+    const buckets = frames[index];
+    for (let ci = 0; ci < buckets.length; ci++) {
+      const list = buckets[ci];
+      if (!list.length) continue;
+      ctx.fillStyle = RAMP_CSS[ci];     // 每个色阶只设一次颜色
+      for (let i = 0; i < list.length; i++) {
+        const [x, y, size] = list[i];
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+    ctx.restore();
+  }
+
+  /* ==========================================================================
+     ⑨ 动画循环
+        requestAnimationFrame 每刷新一次就调一次（通常 60Hz），
+        这里再按 FRAME_MS 判断「到点没」，到点才换帧。
+     ========================================================================== */
+
+  function loop(now) {
+    if (!lastTick) lastTick = now;
+
+    // ---- 颜色过渡：算出这一趟走到哪儿了（0~1），再用缓入缓出 ----
+    // k 是线性进度，e 是缓动后的进度：起步慢、中间快、收尾慢，
+    // 比匀速自然，像颜色「渗」过去而不是「推」过去。
+    const k = Math.min(1, (now - mixStart) / mixDur);
+    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    const nextMix = mixFrom + (mixTo - mixFrom) * e;
+    if (nextMix !== mix) {
+      mix = nextMix;
+      // 颜色变了就重画一帧，但限流到 ~12fps：
+      // 9 秒的过渡看 12fps 已经很顺，而每帧都要重画一万来个点，跑 60fps 太费。
+      if (now - lastColorPaint > 80) {
+        lastColorPaint = now;
+        paint(frameIndex);
+      }
+    }
+
+    // 视差缓动：每次朝目标靠近 6%，所以有跟手感、不会硬跳
+    ease.x += (ease.tx - ease.x) * 0.6;
+    ease.y += (ease.ty - ease.y) * 0.6;
+
+    if (now - lastTick >= FRAME_MS) {
+      lastTick = now;
+      frameIndex = (frameIndex + 1) % GENERATE_FRAME;
+      paint(frameIndex);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  /* ==========================================================================
+     ⑩ 交互
+     ========================================================================== */
+
+  // 点一下：换颜色方向 + 起心跳声 + 弹一句
+  function jumpColors() {
+    startLeg(mixTo > 0.5 ? 0 : 1, CLICK_MS);
+    hint.classList.add('fade');
+    Sound.start();
+    showMessage();
+  }
+
+  /* ---------- 朋友会说的话 ---------- */
+  const MESSAGES = [
+    '别熬夜了，眼睛会疼。',
+    '今天有好好吃饭吗。',
+    '我知道你在。',
+    '累了吧，歇会儿，别逞强。',
+    '别难过，想哭就哭出来吧',
+    '你很好的，相信自己',
+    '你来啦，又有什么事啊',
+    '少在意别人，多想想自己。',
+    '记得喝水。',
+    '哎呀，今天不想说话也没关系，我坐会儿就走。',
+    '早点回去。',
+  ];
+
+  // 第一句永远是这句，之后才随机
+  const FIRST_MESSAGE = '你来了，最近还好嘛';
+  let firstShown = false;
+
+  const msgBox = document.getElementById('msg');
+  const msgText = document.getElementById('msgText');
+  let msgTimer = 0;
+  let lastMsg = -1;
+
+  // 随机找个位置放卡片：先按当前尺寸算可用范围，再整体夹在屏幕里
+  function placeMessage() {
+    const pad = 18;
+    const rect = msgBox.getBoundingClientRect();
+    const w = rect.width || 340;
+    const h = rect.height || 130;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const usableX = Math.max(pad, vw - w - pad * 2);
+    const usableY = Math.max(pad, vh - h - pad * 2);
+    const x = pad + Math.random() * usableX;
+    const y = pad + Math.random() * usableY;
+    msgBox.style.left = (x + w / 2) + 'px';   // 给的是中心点，CSS 里有 translate(-50%,-50%)
+    msgBox.style.top = (y + h / 2) + 'px';
+  }
+
+  function showMessage() {
+    if (!firstShown) {
+      firstShown = true;
+      msgText.textContent = FIRST_MESSAGE;
+    } else {
+      let i = Math.floor(Math.random() * MESSAGES.length);
+      if (i === lastMsg) i = (i + 1) % MESSAGES.length;   // 别连着说同一句
+      lastMsg = i;
+      msgText.textContent = MESSAGES[i];
+    }
+
+    placeMessage();
+
+    // 先收回去再弹，位置换了动画才明显
+    msgBox.classList.remove('show');
+    void msgBox.offsetWidth;
+    msgBox.classList.add('show');
+
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => msgBox.classList.remove('show'), 4600);
+  }
+
+  /* ---------- 心跳声：Web Audio 现场合成，不用任何音频文件 ---------- */
+  const HEART_BPM = 58;                 // 每分钟多少下
+  const BEAT_SEC = 60 / HEART_BPM;
+
+  const Sound = {
+    ctx: null,
+    master: null,
+    timer: 0,
+    next: 0,
+    on: false,
+
+    // 必须由用户手势触发：浏览器不让页面自己出声
+    start() {
+      if (this.on) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try {
+        if (!this.ctx) {
+          this.ctx = new AC();
+          this.master = this.ctx.createGain();
+          this.master.gain.value = 0.0001;
+          this.master.connect(this.ctx.destination);
+          // 0.8 秒淡入，不会一上来就砸耳朵
+          this.master.gain.setTargetAtTime(0.60, this.ctx.currentTime, 0.8);
+        }
+        this.ctx.resume();
+        this.on = true;
+        this.next = this.ctx.currentTime + 0.3;
+        this.timer = setInterval(() => this.tick(), 50);
+      } catch (err) {
+        // 不让响就安静，不报错
+      }
+    },
+
+    // 一下「咚」：正弦波从高频滑到低频，加低通滤掉刺耳的边
+    thump(t, freq, amp, dur) {
+      const c = this.ctx;
+      const osc = c.createOscillator();
+      const gain = c.createGain();
+      const lp = c.createBiquadFilter();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 2.4, t);
+      osc.frequency.exponentialRampToValueAtTime(freq, t + 0.07);
+      lp.type = 'lowpass';
+      lp.frequency.value = 300;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(amp, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.master);
+      osc.start(t);
+      osc.stop(t + dur + 0.06);
+    },
+
+    // 一次心跳 =「咚—咚」，第二下轻一点、高一点
+    beat(t) {
+      this.thump(t, 52, 1.0, 0.26);
+      this.thump(t + 0.21, 68, 0.55, 0.18);
+    },
+
+    // 提前 0.25 秒把音排进队列，避免 setInterval 抖动
+    tick() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      while (this.next < now + 0.25) {
+        this.beat(this.next);
+        this.next += BEAT_SEC;
+      }
+    },
+  };
+
+  // 切走标签页就挂起，回来再续上（省电，也避免后台一直响）
+  if (document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (!Sound.ctx) return;
+      if (document.hidden) Sound.ctx.suspend();
+      else Sound.ctx.resume();
+    });
+  }
+
+  canvas.addEventListener('pointerdown', jumpColors);     // 鼠标/手指按下
+  window.addEventListener('keydown', (e) => {              // 空格或回车也行
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); jumpColors(); }
+  });
+
+  // 鼠标视差：鼠标在哪边，心就往反方向挪一点，像有体积
+  if (!reduceMotion) {
+    window.addEventListener('pointermove', (e) => {
+      ease.tx = -((e.clientX - W / 2) / (W / 2)) * PARALLAX;
+      ease.ty = -((e.clientY - H / 2) / (H / 2)) * PARALLAX * 0.6;   // 纵向少一点，不晕
+    });
+  }
+
+  // 窗口尺寸变化：等 180ms 没人动了再重算，避免拖动时反复重建
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 180);
+  });
+
+  /* ==========================================================================
+     ⑪ 启动
+     ========================================================================== */
+
+  // 开机的颜色：mix = 0 是从「粉红」起步（想从深红起步就改成 1）。
+  mix = 0;
+  mixFrom = 0;
+  mixTo = 0;
+  mixStart = performance.now();
+  mixDur = 1;
+
+  resize();               // 算尺寸 → 建点 → 生成帧 → 画第一帧
+  startLeg(1, TRANSITION_MS);   // 一上来先花九秒从粉红渗到深红
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
